@@ -91,8 +91,23 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}.git"
           git fetch --depth 1 origin ${{ github.sha }}
           git checkout FETCH_HEAD
-          pnpm run init --no-history 2>&1 | ForEach-Object { $n++; if ($n % 20 -eq 0 -or "$_" -match 'error|Error|fail') { "$(Get-Date -Format HH:mm) $_" } }
-          $code = $LASTEXITCODE
+          # 下载在后台跑，前台每 30 秒报一次：已下多少 GB、D 盘剩多少、新出的输出
+          $log = "C:\st\init.log"
+          $p = Start-Process pwsh -ArgumentList '-NoProfile','-Command',"pnpm run init --no-history *> $log; exit `$LASTEXITCODE" -PassThru -NoNewWindow
+          $seen = 0
+          while (-not $p.HasExited) {
+            Start-Sleep 30
+            $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+            $new = $lines[$seen..($lines.Count-1)] | Where-Object { $_ -and $_.Trim() }
+            $seen = $lines.Count
+            $used = [math]::Round((Get-PSDrive D).Used/1GB,1); $free = [math]::Round((Get-PSDrive D).Free/1GB,1)
+            $last = if ($new) { ($new | Select-Object -Last 1).ToString() } else { '（这 30 秒没有新输出）' }
+            if ($last.Length -gt 160) { $last = $last.Substring(0,160) }
+            "$(Get-Date -Format HH:mm:ss) 已用 ${used}GB 剩 ${free}GB 已 $([math]::Round(((Get-Date)-$t).TotalMinutes,1)) 分钟 | $last"
+          }
+          $p.WaitForExit()
+          $code = $p.ExitCode
+          "---- 输出最后 40 行"; Get-Content $log -Tail 40
           "init 退出码 $code，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
           Get-PSDrive D | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
           exit $code
