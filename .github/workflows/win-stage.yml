@@ -1,0 +1,161 @@
+# 接力编译的一段：恢复上一段的存档（或从头下载源码）→ 编到时间点 → 存档交给下一段。
+# GitHub 免费机器单个任务最长 6 小时，所以整编要拆成多段。
+name: win-stage
+on:
+  workflow_call:
+    inputs:
+      first:
+        type: boolean
+        default: false
+    outputs:
+      done:
+        value: ${{ jobs.stage.outputs.done }}
+
+jobs:
+  stage:
+    runs-on: windows-2022
+    timeout-minutes: 358
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+    env:
+      DEPOT_TOOLS_WIN_TOOLCHAIN: 0
+      ROOT: D:\b
+      GH_TOKEN: ${{ github.token }}
+      # 编译最晚跑到本段开始后的第几分钟；之后的时间留给存档和上传
+      BUILD_UNTIL_MIN: 250
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 准备
+        run: |
+          "T0=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          zstd --version
+          C:\Windows\System32\tar.exe --version
+          New-Item -ItemType Directory -Force C:\st, D:\b | Out-Null
+          Add-MpPreference -ExclusionPath 'D:\b','C:\st'
+          git config --global core.autocrlf false
+          git config --global core.filemode false
+          git config --global core.longpaths true
+          git config --global branch.autosetuprebase always
+          git config --global depot-tools.allowGlobalGitConfig true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: 装 pnpm
+        run: npm install -g pnpm@latest
+
+      # 第一段可以接着以前某一次的存档编：把那次的编号写进 .github/win-relay-resume
+      - name: 看要不要接着以前的存档
+        id: resume
+        if: inputs.first
+        run: |
+          $id = ''
+          try { $id = (gh api "repos/${{ github.repository }}/contents/.github/win-relay-resume?ref=${{ github.sha }}" -H "Accept: application/vnd.github.raw" 2>$null | Out-String).Trim() } catch {}
+          if ($id -notmatch '^\d+$') { $id = '' }
+          "run=$id" >> $env:GITHUB_OUTPUT
+          "接着的存档: [$id]"
+
+      - name: 取上一段的存档
+        if: ${{ !inputs.first }}
+        uses: actions/download-artifact@v4
+        with:
+          name: win-state
+          path: C:\st
+
+      - name: 取以前那次的存档
+        if: inputs.first && steps.resume.outputs.run != ''
+        run: gh run download ${{ steps.resume.outputs.run }} -R ${{ github.repository }} -n win-state -D C:\st
+
+      - name: 解开存档
+        if: ${{ !inputs.first || steps.resume.outputs.run != '' }}
+        run: |
+          $t = Get-Date
+          "存档 " + [math]::Round((Get-Item C:\st\state.tar.zst).Length/1GB,1) + " GB"
+          cmd /c "zstd -d -q -c C:\st\state.tar.zst | C:\Windows\System32\tar.exe -xf - -C D:\"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item C:\st\state.tar.zst
+          "解开用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+          Get-PSDrive D | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+
+      - name: 从头下载源码（不带历史）
+        if: inputs.first && steps.resume.outputs.run == ''
+        run: |
+          $t = Get-Date
+          git init "$env:ROOT\src\brave"
+          cd "$env:ROOT\src\brave"
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin ${{ github.sha }}
+          git checkout FETCH_HEAD
+          pnpm run init --no-history 2>&1 | ForEach-Object { $n++; if ($n % 20 -eq 0 -or "$_" -match 'error|Error|fail') { "$(Get-Date -Format HH:mm) $_" } }
+          $code = $LASTEXITCODE
+          "init 退出码 $code，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+          Get-PSDrive D | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          exit $code
+
+      - name: 编译（到点自动停）
+        id: build
+        run: |
+          $until = [int64]$env:T0 + [int]$env:BUILD_UNTIL_MIN * 60
+          Remove-Item C:\timeout.flag -ErrorAction SilentlyContinue
+          # 看门的：到点先留记号，再把编译进程杀掉
+          $wd = Start-Job -ArgumentList $until -ScriptBlock {
+            param($until)
+            while ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt $until) { Start-Sleep 20 }
+            New-Item C:\timeout.flag -ItemType File | Out-Null
+            foreach ($p in 'siso','ninja','autoninja','clang-cl','lld-link','rustc') { taskkill /F /T /IM "$p.exe" 2>$null | Out-Null }
+          }
+          cd "$env:ROOT\src\brave"
+          $w = [IO.StreamWriter]::new("C:\st\build.log"); $w.AutoFlush = $true
+          $n = 0
+          pnpm run build Release --target_arch=x64 2>&1 | ForEach-Object {
+            $w.WriteLine($_); $n++
+            if ($n -le 60 -or $n % 200 -eq 0) {
+              $free = [math]::Round((Get-PSDrive D).Free/1GB,1)
+              "$(Get-Date -Format HH:mm) 剩 ${free}GB | $_"
+            }
+          }
+          $code = $LASTEXITCODE
+          $w.Close()
+          Stop-Job $wd -ErrorAction SilentlyContinue
+          "---- 最后 40 行"; Get-Content C:\st\build.log -Tail 40
+          "本段用时 " + [math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:T0)/60,1) + " 分钟，build 退出码 $code"
+          if ($code -eq 0) { "done=true" >> $env:GITHUB_OUTPUT; "编完了"; exit 0 }
+          if (Test-Path C:\timeout.flag) { "done=false" >> $env:GITHUB_OUTPUT; "到点停下，交给下一段"; exit 0 }
+          "编译出错"; Get-Content C:\st\build.log -Tail 200
+          exit 1
+
+      - name: 存档
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        run: |
+          $t = Get-Date
+          cmd /c "C:\Windows\System32\tar.exe -cf - -C D:\ b | zstd -T0 -1 -q -o C:\st\state.tar.zst"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "存档 " + [math]::Round((Get-Item C:\st\state.tar.zst).Length/1GB,1) + " GB，打包用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+
+      - name: 上传存档
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-state
+          path: C:\st\state.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ env.T0 }}
+          path: C:\st\build.log
+          overwrite: true
+          if-no-files-found: ignore
+
+      - name: 编完后列出产物
+        if: steps.build.outputs.done == 'true'
+        run: Get-ChildItem "$env:ROOT\src\out\Release\*.exe" | Format-Table Name,@{n='MB';e={[math]::Round($_.Length/1MB,1)}}
