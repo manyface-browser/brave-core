@@ -46,9 +46,14 @@ jobs:
           $inc = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um'
           if (-not (Test-Path $inc)) {
             $t = Get-Date
-            winget --version
-            winget install --id Microsoft.WindowsSDK.10.0.28000 -e --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
-            "winget 退出码 $LASTEXITCODE，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+            # 机器上没有 winget：按 winget 官方清单（10.0.28000.3231）的地址和校验值直接下载安装
+            $exe = 'C:\st\winsdksetup.exe'
+            Invoke-WebRequest 'https://download.microsoft.com/download/1212c40d-4d67-46b9-a835-3dd8e9bbfcc4/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $exe
+            $h = (Get-FileHash $exe -Algorithm SHA256).Hash
+            if ($h -ne '4BA2DC07EFB5E4804B37C3CF115BDEC0D11AA2AFD178004DCF8501CCAF74C6D3') { "安装程序校验值不对：$h"; exit 1 }
+            $p = Start-Process $exe -ArgumentList '/features','+','/q','/norestart','/log','C:\st\sdk-install.log' -Wait -PassThru
+            "安装程序退出码 $($p.ExitCode)，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Get-Content C:\st\sdk-install.log -Tail 40; exit 1 }
           }
           Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' | Select-Object -ExpandProperty Name
           if (-not (Test-Path $inc)) { "SDK 28000 没装上"; exit 1 }
