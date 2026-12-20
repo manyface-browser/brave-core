@@ -61,7 +61,9 @@ BASE_FEATURE(kBraveExtensionNetworkBlocking, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables Brave farbling (randomization of fingerprinting-susceptible WebAPIs).
 BASE_FEATURE(kBraveFarbling, base::FEATURE_ENABLED_BY_DEFAULT);
 // Enables different farbling token across browser restarts.
-BASE_FEATURE(kBraveFarblingTokenReset, base::FEATURE_ENABLED_BY_DEFAULT);
+// ManyFace：默认关闭。关闭后不再每次启动混入随机的会话种子，
+// 指纹只由每个配置存盘的站点种子决定，同一配置重启后指纹不变。
+BASE_FEATURE(kBraveFarblingTokenReset, base::FEATURE_DISABLED_BY_DEFAULT);
 // When enabled, language headers and APIs may be altered by Brave Shields.
 BASE_FEATURE(kBraveReduceLanguage, base::FEATURE_ENABLED_BY_DEFAULT);
 // When enabled, brave shred feature will be available
