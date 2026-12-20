@@ -184,9 +184,10 @@ jobs:
           "编译出错"; Get-Content C:\st\build.log -Tail 200
           exit 1
 
+      # 只在「编完」或「到点停下」时存档；编译出错就不存，直接结束，日志马上能读
       - name: 存档
         id: pack
-        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        if: steps.build.outcome == 'success' && steps.build.outputs.done != 'true'
         shell: bash
         run: |
           set -euo pipefail
