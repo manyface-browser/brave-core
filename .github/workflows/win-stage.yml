@@ -58,6 +58,7 @@ jobs:
           if ($id -notmatch '^\d+$') { $id = '' }
           "run=$id" >> $env:GITHUB_OUTPUT
           "接着的存档: [$id]"
+          exit 0
 
       - name: 取上一段的存档
         if: ${{ !inputs.first }}
