@@ -3,7 +3,8 @@ name: win-relay
 on:
   push:
     branches: [ci-trial]
-    paths: ['.github/workflows/win-relay.yml']
+    paths: ['.github/workflows/win-relay.yml', '.github/workflows/win-stage.yml', '.github/win-relay-resume']
+  workflow_dispatch:
 concurrency:
   group: win-relay
   cancel-in-progress: true
