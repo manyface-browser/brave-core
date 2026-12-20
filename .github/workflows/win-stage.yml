@@ -41,6 +41,20 @@ jobs:
           git config --global branch.autosetuprebase always
           git config --global depot-tools.allowGlobalGitConfig true
 
+      - name: 装 Windows SDK 10.0.28000（Chromium 159 要）
+        run: |
+          $inc = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um'
+          if (-not (Test-Path $inc)) {
+            $t = Get-Date
+            winget --version
+            winget install --id Microsoft.WindowsSDK.10.0.28000 -e --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+            "winget 退出码 $LASTEXITCODE，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+          }
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' | Select-Object -ExpandProperty Name
+          if (-not (Test-Path $inc)) { "SDK 28000 没装上"; exit 1 }
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\dbghelp.dll')) { "缺调试工具 dbghelp.dll"; exit 1 }
+          "SDK 28000 就位"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -73,14 +87,16 @@ jobs:
 
       - name: 解开存档
         if: ${{ !inputs.first || steps.resume.outputs.run != '' }}
+        shell: bash
         run: |
-          $t = Get-Date
-          "存档 " + [math]::Round((Get-Item C:\st\state.tar.zst).Length/1GB,1) + " GB"
-          cmd /c "zstd -d -q -c C:\st\state.tar.zst | C:\Windows\System32\tar.exe -xf - -C D:\"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Remove-Item C:\st\state.tar.zst
-          "解开用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
-          Get-PSDrive D | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          set -euo pipefail
+          t=$(date +%s)
+          ls -l /c/st/state.tar.zst
+          zstd -d -c /c/st/state.tar.zst | tar -xf - -C /d
+          rm /c/st/state.tar.zst
+          echo "解开用时 $(( ($(date +%s)-t)/60 )) 分钟"
+          du -sh /d/b/src/out 2>/dev/null || true
+          df -h /d
 
       - name: 从头下载源码（不带历史）
         if: inputs.first && steps.resume.outputs.run == ''
@@ -145,16 +161,21 @@ jobs:
           exit 1
 
       - name: 存档
+        id: pack
         if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        shell: bash
         run: |
-          $t = Get-Date
-          cmd /c "C:\Windows\System32\tar.exe -cf - -C D:\ b | zstd -T0 -1 -q -o C:\st\state.tar.zst"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          "存档 " + [math]::Round((Get-Item C:\st\state.tar.zst).Length/1GB,1) + " GB，打包用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          set -euo pipefail
+          t=$(date +%s)
+          tar -cf - -C /d b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
+          sz=$(stat -c %s /c/st/state.tar.zst)
+          echo "存档 $((sz/1024/1024/1024)) GB，打包用时 $(( ($(date +%s)-t)/60 )) 分钟"
+          df -h /c /d
+          # 源码就有 35 GB，存档小于 5 GB 一定是打包出了错
+          if [ "$sz" -lt $((5*1024*1024*1024)) ]; then echo "存档太小，打包有问题"; exit 1; fi
 
       - name: 上传存档
-        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: win-state
