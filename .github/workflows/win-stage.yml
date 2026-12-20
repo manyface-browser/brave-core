@@ -164,6 +164,18 @@ jobs:
             New-Item C:\timeout.flag -ItemType File | Out-Null
             foreach ($p in 'siso','ninja','autoninja','clang-cl','lld-link','rustc') { taskkill /F /T /IM "$p.exe" 2>$null | Out-Null }
           }
+          # 不带历史下载时 LASTCHANGE.committime 会是 0，编译时间戳就成了负数（1969 年），
+          # 开发者工具的打包脚本会把它当成参数名而报错。不是正数就用 Chromium 源码当前提交的时间补上。
+          $ct = "$env:ROOT\src\build\util\LASTCHANGE.committime"
+          "LASTCHANGE: " + (Get-Content "$env:ROOT\src\build\util\LASTCHANGE" -ErrorAction SilentlyContinue)
+          $v = (Get-Content $ct -ErrorAction SilentlyContinue | Out-String).Trim()
+          "LASTCHANGE.committime 原值: [$v]"
+          if (-not ($v -match '^\d+$' -and [int64]$v -gt 0)) {
+            $t2 = (git -C "$env:ROOT\src" log -1 --format=%ct HEAD).Trim()
+            if (-not ($t2 -match '^\d+$' -and [int64]$t2 -gt 0)) { "取不到 Chromium 源码的提交时间: [$t2]"; exit 1 }
+            [IO.File]::WriteAllText($ct, $t2)
+            "LASTCHANGE.committime 补成 $t2（" + [DateTimeOffset]::FromUnixTimeSeconds([int64]$t2).UtcDateTime.ToString('u') + "）"
+          }
           cd "$env:ROOT\src\brave"
           $w = [IO.StreamWriter]::new("C:\st\build.log"); $w.AutoFlush = $true
           $n = 0
