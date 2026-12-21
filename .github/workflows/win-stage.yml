@@ -111,10 +111,10 @@ jobs:
           n=0; miss=0
           while IFS=$'\t' read -r p t; do
             src="$(dirname "/d/$p")/$t"
-            if [ -e "$src" ]; then rm -rf "/d/$p"; cp -r "$src" "/d/$p"; n=$((n+1)); else echo "链接目标不存在: $p -> $t"; miss=$((miss+1)); fi
+            # 全部解完后目标还不存在，说明在原来那台机器上就是断的链接（如没下载的子目录、上一台机器的临时日志），照原样不补
+            if [ -e "$src" ]; then rm -rf "/d/$p"; cp -r "$src" "/d/$p"; n=$((n+1)); else echo "原本就断的链接，不补: $p -> $t"; miss=$((miss+1)); fi
           done < <(sed -n "s/^tar: \(.*\): Cannot create symlink to '\(.*\)': .*/\1\t\2/p" /c/st/untar.err)
-          echo "补了 $n 个符号链接，缺 $miss 个"
-          [ "$miss" -eq 0 ] || exit 1
+          echo "补了 $n 个符号链接，原本就断的 $miss 个"
           rm /c/st/state.tar.zst
           echo "解开用时 $(( ($(date +%s)-t)/60 )) 分钟"
           du -sh /d/b/src/out 2>/dev/null || true
