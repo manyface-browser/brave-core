@@ -120,6 +120,18 @@ jobs:
           du -sh /d/b/src/out 2>/dev/null || true
           df -h /d
 
+      # 存档里不含 node_modules（即使旧存档含有，也是坏的），按锁定版本重新装
+      - name: 重新装 node_modules
+        if: ${{ !inputs.first || steps.resume.outputs.run != '' }}
+        run: |
+          $t = Get-Date
+          if (Test-Path "$env:ROOT\src\brave\node_modules") { Remove-Item -Recurse -Force "$env:ROOT\src\brave\node_modules" }
+          cd "$env:ROOT\src\brave"
+          pnpm install --frozen-lockfile
+          $code = $LASTEXITCODE
+          "pnpm install 退出码 $code，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
+          exit $code
+
       - name: 从头下载源码（不带历史）
         if: inputs.first && steps.resume.outputs.run == ''
         run: |
@@ -204,7 +216,8 @@ jobs:
         run: |
           set -euo pipefail
           t=$(date +%s)
-          tar -cf - -C /d b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
+          # node_modules 是 pnpm 的目录链接，打包解开后会变成复制的目录、依赖找不到，所以不打包，下一段重新装
+          tar -cf - -C /d --exclude=b/src/brave/node_modules b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
           sz=$(stat -c %s /c/st/state.tar.zst)
           echo "存档 $((sz/1024/1024/1024)) GB，打包用时 $(( ($(date +%s)-t)/60 )) 分钟"
           df -h /c /d
