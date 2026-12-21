@@ -125,12 +125,17 @@ jobs:
         if: ${{ !inputs.first || steps.resume.outputs.run != '' }}
         run: |
           $t = Get-Date
-          if (Test-Path "$env:ROOT\src\brave\node_modules") { Remove-Item -Recurse -Force "$env:ROOT\src\brave\node_modules" }
-          cd "$env:ROOT\src\brave"
-          pnpm install --frozen-lockfile
-          $code = $LASTEXITCODE
-          "pnpm install 退出码 $code，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
-          exit $code
+          $list = "D:\pnpm-dirs.txt"
+          if (Test-Path "D:\b\pnpm-dirs.txt") { $list = "D:\b\pnpm-dirs.txt" } else { "存档里没有 pnpm-dirs.txt，只装 src/brave"; Set-Content $list 'b/src/brave/node_modules' }
+          foreach ($d in Get-Content $list) {
+            if (-not $d.Trim()) { continue }
+            $nm = Join-Path 'D:\' $d; $dir = Split-Path $nm -Parent
+            if (Test-Path $nm) { Remove-Item -Recurse -Force $nm }
+            "== $dir"
+            Push-Location $dir; pnpm install --frozen-lockfile; $code = $LASTEXITCODE; Pop-Location
+            if ($code -ne 0) { "pnpm install 失败: $dir"; exit $code }
+          }
+          "重新装完，用时 " + [math]::Round(((Get-Date)-$t).TotalMinutes,1) + " 分钟"
 
       - name: 从头下载源码（不带历史）
         if: inputs.first && steps.resume.outputs.run == ''
@@ -164,6 +169,8 @@ jobs:
 
       # 用 Static 不用 Release：Brave 的 Release 就是官方正式版，要填 Brave 自家服务的密钥（brave_services_key 等），
       # Static 同样开优化、静态链接，不算正式版，不要这些密钥。产物在 out\Static。
+      # 用 ninja 不用 siso（use_siso:false，Chromium 159 的 build/toolchain/siso.gni 允许）：siso 的进度在退出时才写盘，
+      # 到点被强制结束就全丢，下一段只能从头编；ninja 每编完一步就记一笔，被强制结束只丢正在编的那几步。
       - name: 编译（到点自动停）
         id: build
         run: |
@@ -191,7 +198,7 @@ jobs:
           cd "$env:ROOT\src\brave"
           $w = [IO.StreamWriter]::new("C:\st\build.log"); $w.AutoFlush = $true
           $n = 0
-          pnpm run build Static --target_arch=x64 2>&1 | ForEach-Object {
+          pnpm run build Static --target_arch=x64 --gn=use_siso:false 2>&1 | ForEach-Object {
             $w.WriteLine($_); $n++
             if ($n -le 60 -or $n % 200 -eq 0) {
               $free = [math]::Round((Get-PSDrive D).Free/1GB,1)
@@ -216,8 +223,11 @@ jobs:
         run: |
           set -euo pipefail
           t=$(date +%s)
-          # node_modules 是 pnpm 的目录链接，打包解开后会变成复制的目录、依赖找不到，所以不打包，下一段重新装
-          tar -cf - -C /d --exclude=b/src/brave/node_modules b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
+          # pnpm 装的 node_modules 全是目录链接，打包解开后会坏（依赖找不到），所以不打包，记下位置，下一段重新装
+          find /d/b/src -maxdepth 6 -type d -name node_modules -prune -exec test -d '{}/.pnpm' ';' -print | sed 's#^/d/##' > /d/b/pnpm-dirs.txt
+          echo "pnpm 装的 node_modules："; cat /d/b/pnpm-dirs.txt
+          ex=(); while read -r d; do ex+=("--exclude=$d"); done < /d/b/pnpm-dirs.txt
+          tar -cf - -C /d "${ex[@]}" b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
           sz=$(stat -c %s /c/st/state.tar.zst)
           echo "存档 $((sz/1024/1024/1024)) GB，打包用时 $(( ($(date +%s)-t)/60 )) 分钟"
           df -h /c /d
