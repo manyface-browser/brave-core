@@ -115,9 +115,21 @@ jobs:
           while IFS=$'\t' read -r p t; do
             src="$(dirname "/d/$p")/$t"
             # 全部解完后目标还不存在，说明在原来那台机器上就是断的链接（如没下载的子目录、上一台机器的临时日志），照原样不补
-            if [ -e "$src" ]; then rm -rf "/d/$p"; cp -r "$src" "/d/$p"; n=$((n+1)); else echo "原本就断的链接，不补: $p -> $t"; miss=$((miss+1)); fi
+            # cp -a 保留目标的修改时间：原来那台机器上读链接拿到的就是目标的时间，变了 siso 会重编
+            if [ -e "$src" ]; then rm -rf "/d/$p"; cp -a "$src" "/d/$p"; n=$((n+1)); else echo "原本就断的链接，不补: $p -> $t"; miss=$((miss+1)); fi
           done < <(sed -n "s/^tar: \(.*\): Cannot create symlink to '\(.*\)': .*/\1\t\2/p" /c/st/untar.err)
           echo "补了 $n 个符号链接，原本就断的 $miss 个"
+          # 核对修改时间：和打包前记下的不一样，siso 就会整个重编，这一段白跑，直接判失败
+          if [ -f /d/b/mtime-check.txt ]; then
+            while read -r m f; do [ -e "$f" ] && printf '%s %s\n' "$(find "$f" -maxdepth 0 -printf '%T@')" "$f" || echo "缺 $f"; done < /d/b/mtime-check.txt > /c/st/mtime-now.txt
+            if ! diff -q /d/b/mtime-check.txt /c/st/mtime-now.txt >/dev/null; then
+              echo "解开后文件修改时间和打包前不一致（前后各列几行）："; diff /d/b/mtime-check.txt /c/st/mtime-now.txt | head -10
+              exit 1
+            fi
+            echo "修改时间核对一致：$(wc -l < /d/b/mtime-check.txt) 个文件"
+          else
+            echo "存档里没有 mtime-check.txt（旧格式存档），不核对"
+          fi
           rm /c/st/state.tar.zst
           echo "解开用时 $(( ($(date +%s)-t)/60 )) 分钟"
           du -sh /d/b/src/out 2>/dev/null || true
@@ -265,7 +277,12 @@ jobs:
           find /d/b/src -maxdepth 6 -type d -name node_modules -prune -exec test -d '{}/.pnpm' ';' -print | sed 's#^/d/##' > /d/b/pnpm-dirs.txt
           echo "pnpm 装的 node_modules："; cat /d/b/pnpm-dirs.txt
           ex=(); while read -r d; do ex+=("--exclude=$d"); done < /d/b/pnpm-dirs.txt
-          tar -cf - -C /d "${ex[@]}" b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
+          # siso 按纳秒比对文件修改时间（见 siso 源码 hashfs/state.go handleAfterLocal），时间一变就整个重编。
+          # GNU tar 默认格式只存到秒，必须用 posix 格式（pax 头存纳秒）。先记下一批文件的修改时间，解开后核对。
+          find /d/b/src/out/Static -maxdepth 2 -type f -printf '%T@ %p\n' | sort -k2 > /d/b/mtime-check.txt
+          find /d/b/src/base -maxdepth 1 -type f -name '*.cc' -printf '%T@ %p\n' | sort -k2 >> /d/b/mtime-check.txt
+          echo "记下 $(wc -l < /d/b/mtime-check.txt) 个文件的修改时间，例："; head -3 /d/b/mtime-check.txt
+          tar --format=posix -cf - -C /d "${ex[@]}" b | zstd -T0 -1 -q -f -o /c/st/state.tar.zst
           sz=$(stat -c %s /c/st/state.tar.zst)
           echo "存档 $((sz/1024/1024/1024)) GB，打包用时 $(( ($(date +%s)-t)/60 )) 分钟"
           df -h /c /d
