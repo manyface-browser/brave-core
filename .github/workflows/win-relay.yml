@@ -13,8 +13,6 @@ jobs:
     uses: ./.github/workflows/win-stage.yml
     with:
       first: true
-      # 第 1 段只编约 25 分钟就停下存档，让第 2 段马上验证「接着编」是否真的接上；之后每段编满
-      build_until: 45
   s2:
     needs: s1
     if: needs.s1.result == 'success' && needs.s1.outputs.done != 'true'

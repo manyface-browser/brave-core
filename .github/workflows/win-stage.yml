@@ -308,6 +308,60 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
 
-      - name: 编完后列出产物
+      # 编完：把能运行的文件挑出来打成 zip。清单取 Chromium 的 chrome/tools/build/win/FILES.cfg（去掉 gen/ 下的），
+      # 再加上输出目录顶层的 exe/dll/pak/bin/dat/json/manifest（Brave 自己加的 pak 等），去掉测试程序和 pdb
+      - name: 挑出运行文件打包
+        id: dist
         if: steps.build.outputs.done == 'true'
-        run: Get-ChildItem "$env:ROOT\src\out\Static\*.exe" | Format-Table Name,@{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+        shell: python
+        run: |
+          import fnmatch, glob, os, re, shutil
+          out = r'D:\b\src\out\Static'; dst = r'C:\st\dist\ManyFace'
+          shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst)
+          ns = {}; exec(open(r'D:\b\src\chrome\tools\build\win\FILES.cfg', encoding='utf-8').read(), ns)
+          # 清单里每项都标 official，其中 gen/ 下的是策略模板、开发者工具源文件等，不是运行要的
+          pats = [f['filename'] for f in ns['FILES'] if 'official' in f.get('buildtype', []) and not f['filename'].startswith('gen/')]
+          pats += ['*.exe', '*.dll', '*.pak', '*.bin', '*.dat', '*.json', '*.manifest', 'locales/*.pak']
+          test = re.compile(r'(test|_unittests|browser_tests)', re.I)
+          n = 0
+          for pat in pats:
+            for src in glob.glob(os.path.join(out, pat)):
+              rel = os.path.relpath(src, out)
+              if test.search(os.path.basename(rel)) or rel.endswith('.pdb'): continue
+              d = os.path.join(dst, rel)
+              if os.path.isdir(src):
+                if not os.path.exists(d): shutil.copytree(src, d, ignore=shutil.ignore_patterns('*.pdb'))
+              elif not os.path.exists(d):
+                os.makedirs(os.path.dirname(d), exist_ok=True); shutil.copy2(src, d)
+              n += 1
+          total = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(dst) for f in fs)
+          print(f'挑出 {n} 项，共 {total/1048576:.0f} MB')
+          for f in sorted(os.listdir(dst)): print(' ', f)
+          if not os.path.exists(os.path.join(dst, 'brave.exe')): raise SystemExit('没有 brave.exe')
+
+      - name: 压缩
+        if: steps.dist.outcome == 'success'
+        run: |
+          cd C:\st\dist
+          7z a -tzip -mx=5 C:\st\ManyFace-win-x64.zip ManyFace | Select-Object -Last 3
+          "zip " + [math]::Round((Get-Item C:\st\ManyFace-win-x64.zip).Length/1MB) + " MB"
+
+      - name: 上传产物
+        if: steps.dist.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ManyFace-win-x64
+          path: C:\st\ManyFace-win-x64.zip
+          compression-level: 0
+          retention-days: 30
+
+      # 试启动：用挑出来的文件（不是输出目录）无界面打开一个页面，读回页面内容，证明打的包能运行
+      - name: 试启动
+        if: steps.dist.outcome == 'success'
+        run: |
+          $exe = 'C:\st\dist\ManyFace\brave.exe'
+          $p = Start-Process $exe -ArgumentList '--headless=new','--disable-gpu','--user-data-dir=C:\st\ud','--dump-dom','data:text/html,<p>manyface-ok</p>' -RedirectStandardOutput C:\st\dom.txt -RedirectStandardError C:\st\dom.err -PassThru
+          if (-not $p.WaitForExit(180000)) { "3 分钟没退出"; taskkill /F /T /PID $p.Id; exit 1 }
+          "退出码 $($p.ExitCode)"; "---- 输出"; Get-Content C:\st\dom.txt; "---- 错误输出（前 20 行）"; Get-Content C:\st\dom.err -TotalCount 20
+          if (-not (Select-String -Path C:\st\dom.txt -SimpleMatch 'manyface-ok' -Quiet)) { "页面内容没读回来，启动有问题"; exit 1 }
+          "启动正常，页面内容读回来了"
