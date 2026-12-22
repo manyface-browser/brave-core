@@ -265,10 +265,11 @@ jobs:
           "编译出错"; Get-Content C:\st\build.log -Tail 200
           exit 1
 
-      # 只在「编完」或「到点停下」时存档；编译出错就不存，直接结束，日志马上能读
+      # 「编完」和「到点停下」都存档（编完也存：后面挑文件打包万一出错，接着这份存档重跑几分钟就到打包，不用重编）；
+      # 编译出错就不存，直接结束，日志马上能读
       - name: 存档
         id: pack
-        if: steps.build.outcome == 'success' && steps.build.outputs.done != 'true'
+        if: steps.build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -314,6 +315,10 @@ jobs:
         id: dist
         if: steps.build.outputs.done == 'true'
         shell: python
+        # 不设的话 Windows 上 Python 的输出是 cp1252，打印中文就报错
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
         run: |
           import fnmatch, glob, os, re, shutil
           out = r'D:\b\src\out\Static'; dst = r'C:\st\dist\ManyFace'
