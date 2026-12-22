@@ -1,0 +1,246 @@
+# macOS x64 接力编译的一段：恢复上一段的存档（或从头下载源码）→ 编到时间点 → 存档交给下一段。
+# 做法和 win-stage.yml 一样，原因见 docs/manyface_windows_build.md。
+name: mac-stage
+on:
+  workflow_call:
+    inputs:
+      first:
+        type: boolean
+        default: false
+      build_until:
+        description: 编译最晚跑到本段开始后的第几分钟，之后的时间留给存档和上传
+        type: number
+        default: 270
+    outputs:
+      done:
+        value: ${{ jobs.stage.outputs.done }}
+
+jobs:
+  stage:
+    runs-on: macos-26-intel
+    timeout-minutes: 358
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+    env:
+      ROOT: /Users/runner/b
+      ST: /Users/runner/st
+      GH_TOKEN: ${{ github.token }}
+      BUILD_UNTIL_MIN: ${{ inputs.build_until }}
+      # Chromium 159 给 Intel Mac 指定的就是 Xcode 26.6（SDK 26.5），见 build/config/mac/mac_sdk.gni
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 准备
+        run: |
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+          mkdir -p "$ROOT" "$ST"
+          sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize; xcodebuild -version; xcrun --show-sdk-version
+          echo "腾空间前"; df -h /System/Volumes/Data
+          # 编译用不到的：别的 Xcode、模拟器、安卓
+          for x in /Applications/Xcode_*.app; do
+            [ -L "$x" ] && continue
+            [ "$x" = /Applications/Xcode_26.6.app ] || sudo rm -rf "$x"
+          done
+          [ -d "$DEVELOPER_DIR" ] || { echo "Xcode 26.6 不在"; ls -la /Applications | grep -i xcode; exit 1; }
+          xcrun simctl shutdown all 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator ~/Library/Android
+          echo "腾空间后"; df -h /System/Volumes/Data
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          brew list gnu-tar >/dev/null 2>&1 || brew install gnu-tar
+          brew list zstd >/dev/null 2>&1 || brew install zstd
+          gtar --version | head -1; zstd --version
+          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; } || echo "没有 Metal 工具链"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: 装 pnpm
+        run: npm install -g pnpm@latest
+
+      # 第一段可以接着以前某一次的存档编：把那次的编号写进 .github/mac-relay-resume
+      - name: 看要不要接着以前的存档
+        id: resume
+        if: inputs.first
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/mac-relay-resume?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" 2>/dev/null | tr -d '[:space:]') || true
+          [[ "$id" =~ ^[0-9]+$ ]] || id=''
+          echo "run=$id" >> "$GITHUB_OUTPUT"; echo "接着的存档: [$id]"
+
+      - name: 取上一段的存档
+        if: ${{ !inputs.first }}
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-state
+          path: /Users/runner/st
+
+      - name: 取以前那次的存档
+        if: inputs.first && steps.resume.outputs.run != ''
+        run: gh run download ${{ steps.resume.outputs.run }} -R "$GITHUB_REPOSITORY" -n mac-state -D "$ST"
+
+      - name: 解开存档
+        if: ${{ !inputs.first || steps.resume.outputs.run != '' }}
+        run: |
+          set -euo pipefail
+          zstd -d -c "$ST/state.tar.zst" | gtar -xf - -C /Users/runner
+          rm "$ST/state.tar.zst"
+          # siso 按纳秒比对修改时间，不一致就会整个重编，这一段白跑，直接判失败
+          python3 - <<'PY'
+          import os
+          bad = n = 0
+          for line in open(os.environ['ROOT'] + '/mtime-check.txt'):
+              ns, p = line.rstrip('\n').split(' ', 1); n += 1
+              now = os.lstat(p).st_mtime_ns if os.path.lexists(p) else None
+              if now != int(ns):
+                  bad += 1
+                  if bad <= 10: print('不一致', p, ns, now)
+          if bad or not n: raise SystemExit(f'修改时间核对不过：{n} 个里 {bad} 个不一致')
+          print(f'修改时间核对一致：{n} 个文件')
+          PY
+          df -h /System/Volumes/Data
+
+      - name: 从头下载源码（不带历史）
+        if: inputs.first && steps.resume.outputs.run == ''
+        run: |
+          set -euo pipefail
+          t=$(date +%s)
+          git config --global core.precomposeunicode true
+          git config --global depot-tools.allowGlobalGitConfig true
+          git init -q "$ROOT/src/brave"; cd "$ROOT/src/brave"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          pnpm run init --no-history > "$ST/init.log" 2>&1 &
+          p=$!
+          while kill -0 $p 2>/dev/null; do
+            sleep 30
+            echo "$(date +%H:%M:%S) 剩 $(df -g /System/Volumes/Data | awk 'NR==2{print $4}')GB | $(tail -1 "$ST/init.log" | cut -c1-160)"
+          done
+          code=0; wait $p || code=$?
+          tail -40 "$ST/init.log"
+          echo "init 退出码 ${code}，用时 $(( ($(date +%s)-t)/60 )) 分钟"
+          exit $code
+
+      # 用 Static：开优化、静态链接，不要 Brave 官方正式版的密钥。
+      # 到点只给 siso 发一次 SIGTERM（后台进程会忽略 SIGINT，siso 对两者处理相同），它会存好进度再退出；发第二次它会立刻退出、不存（见 siso 源码 signals/interrupt.go）。
+      - name: 编译（到点发中断停下）
+        id: build
+        run: |
+          # GitHub 默认带 -e，进度循环里 grep 没匹配到就会整步退出，这里关掉，退出码自己判
+          set +e; set -uo pipefail
+          until=$(( T0 + BUILD_UNTIL_MIN * 60 )); echo "本段编到 $(date -r $until)"
+          ct="$ROOT/src/build/util/LASTCHANGE.committime"; v=$(tr -d '[:space:]' < "$ct" 2>/dev/null)
+          if ! [[ "$v" =~ ^[0-9]+$ ]] || [ "$v" -le 0 ]; then
+            v=$(git -C "$ROOT/src" log -1 --format=%ct HEAD)
+            [[ "$v" =~ ^[0-9]+$ ]] || { echo "取不到 Chromium 源码的提交时间"; exit 1; }
+            printf %s "$v" > "$ct"; echo "LASTCHANGE.committime 补成 $v"
+          fi
+          prev=$(cat "$ROOT/remaining.txt" 2>/dev/null || echo '')
+          cd "$ROOT/src/brave"; log="$ST/build.log"; : > "$log"
+          pnpm run build Static --target_arch=x64 > "$log" 2>&1 &
+          p=$!; sent=''; checked=''; stop=''
+          while kill -0 $p 2>/dev/null; do
+            sleep 30
+            line=$(tail -300 "$log" | grep -E '^\[[0-9]+/[0-9]+\]' | tail -1); [ -n "$line" ] || line=$(tail -1 "$log")
+            echo "$(date +%H:%M) 剩 $(df -g /System/Volumes/Data | awk 'NR==2{print $4}')GB | ${line:0:150}"
+            # 接着编时核对是不是真的接上了：总步数比上一段剩下的多很多，就是在从头编，马上停，不白跑几小时
+            if [ -n "$prev" ] && [ -z "$checked" ] && [[ "$line" =~ ^\[([0-9]+)/([0-9]+)\] ]] && [ "${BASH_REMATCH[1]}" -ge 1000 ]; then
+              checked=1; total=${BASH_REMATCH[2]}; echo "上一段剩 $prev 步，本段总步数 $total"
+              if [ "$total" -gt $(( prev + 2000 )) ]; then echo "没接上，在从头编"; stop=1; fi
+            fi
+            if [ -z "$sent" ] && { [ -n "$stop" ] || [ "$(date +%s)" -ge $until ]; }; then
+              echo "发中断，等 siso 存下进度后自己退出"; pkill -TERM -o -x siso; sent=$(date +%s)
+            fi
+            if [ -n "$sent" ] && [ $(( $(date +%s) - sent )) -gt 900 ]; then
+              echo "15 分钟还没退出，强制结束"; pkill -9 -x siso; kill -9 $p; break
+            fi
+          done
+          code=0; wait $p || code=$?
+          tail -40 "$log"; ls -la "$ROOT/src/out/Static/".siso_fs_state* 2>/dev/null
+          echo "本段用时 $(( ($(date +%s)-T0)/60 )) 分钟，build 退出码 $code"
+          [ -z "$stop" ] || exit 1
+          last=$(grep -oE '^\[[0-9]+/[0-9]+\]' "$log" | tail -1 | tr -d '[]')
+          [ -n "$last" ] && echo $(( ${last#*/} - ${last%/*} )) > "$ROOT/remaining.txt" && echo "停在 ${last}，剩 $(cat "$ROOT/remaining.txt") 步"
+          if [ $code -eq 0 ]; then echo "done=true" >> "$GITHUB_OUTPUT"; echo "编完了"; exit 0; fi
+          if [ -n "$sent" ]; then echo "done=false" >> "$GITHUB_OUTPUT"; echo "到点停下，交给下一段"; exit 0; fi
+          echo "编译出错"; tail -200 "$log"; exit 1
+
+      - name: 上传编译日志
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-build-log-${{ env.T0 }}
+          path: /Users/runner/st/build.log
+          if-no-files-found: ignore
+
+      # 编完和到点停下都存档；编译出错不存
+      - name: 存档
+        id: pack
+        if: steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          t=$(date +%s)
+          python3 - <<'PY'
+          import glob, os
+          root = os.environ['ROOT']
+          fs = [p for pat in ('/src/out/Static/*', '/src/out/Static/*/*', '/src/base/*.cc') for p in glob.glob(root + pat)]
+          fs = [p for p in fs if os.path.isfile(p) and not os.path.islink(p)]
+          open(root + '/mtime-check.txt', 'w').writelines(f'{os.lstat(p).st_mtime_ns} {p}\n' for p in fs)
+          print(f'记下 {len(fs)} 个文件的修改时间')
+          PY
+          # posix 格式才存纳秒
+          gtar --format=posix -cf - -C /Users/runner b | zstd -T0 -1 -q -f -o "$ST/state.tar.zst"
+          sz=$(stat -f %z "$ST/state.tar.zst")
+          echo "存档 $((sz/1073741824)) GB，打包用时 $(( ($(date +%s)-t)/60 )) 分钟"; df -h /System/Volumes/Data
+          [ "$sz" -gt 5368709120 ] || { echo "存档太小，打包有问题"; exit 1; }
+
+      - name: 上传存档
+        if: steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-state
+          path: /Users/runner/st/state.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+
+      - name: 打包
+        id: dist
+        if: steps.build.outputs.done == 'true'
+        run: |
+          set -euo pipefail
+          cd "$ROOT/src/out/Static"; ls -d *.app
+          app=$(ls -d Brave*.app | head -1); [ -d "$app" ] || { echo "没有 Brave 的 .app"; exit 1; }
+          file "$app/Contents/MacOS/"*; du -sh "$app"; codesign -dv "$app" 2>&1 || true
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$ST/ManyFace-mac-x64.zip"
+          ls -lh "$ST/ManyFace-mac-x64.zip"
+
+      - name: 上传产物
+        if: steps.dist.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ManyFace-mac-x64
+          path: /Users/runner/st/ManyFace-mac-x64.zip
+          compression-level: 0
+          retention-days: 30
+
+      # 用打好的 zip 解开后启动，读回浏览器版本和打开的页面
+      - name: 试启动
+        if: steps.dist.outcome == 'success'
+        run: |
+          set +e; mkdir -p "$ST/run"; ditto -x -k "$ST/ManyFace-mac-x64.zip" "$ST/run"
+          app=$(ls -d "$ST/run/"*.app); exe="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
+          "$exe" --headless=new --disable-gpu --no-first-run --no-default-browser-check --use-mock-keychain --user-data-dir="$ST/ud" --remote-debugging-port=9222 'data:text/html,<title>manyface-ok</title>' > "$ST/run.log" 2>&1 &
+          p=$!; ok=''
+          for i in $(seq 45); do
+            sleep 2; kill -0 $p 2>/dev/null || { echo "浏览器提前退出"; break; }
+            if curl -s -m 5 http://127.0.0.1:9222/json/list | grep -q '"title": "manyface-ok"'; then ok=1; break; fi
+          done
+          curl -s -m 5 http://127.0.0.1:9222/json/version || true
+          kill $p 2>/dev/null || true
+          tail -30 "$ST/run.log"
+          [ -n "$ok" ] || { echo "没读到打开的页面，启动有问题"; exit 1; }
+          echo "启动正常：浏览器起来了，页面打开了"

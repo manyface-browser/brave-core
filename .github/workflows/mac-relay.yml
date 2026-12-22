@@ -1,0 +1,61 @@
+# 接力编译 macOS x64：一段接一段，直到编完。每段见 mac-stage.yml。
+name: mac-relay
+on:
+  push:
+    branches: [ci-trial]
+    paths: ['.github/workflows/mac-relay.yml', '.github/workflows/mac-stage.yml', '.github/mac-relay-resume']
+  workflow_dispatch:
+concurrency:
+  group: mac-relay
+  cancel-in-progress: true
+jobs:
+  s1:
+    uses: ./.github/workflows/mac-stage.yml
+    with:
+      first: true
+      # 第 1 段短跑，先验证存档能接上，再编满
+      build_until: 90
+  s2:
+    needs: s1
+    if: needs.s1.result == 'success' && needs.s1.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s3:
+    needs: s2
+    if: needs.s2.result == 'success' && needs.s2.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s4:
+    needs: s3
+    if: needs.s3.result == 'success' && needs.s3.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s5:
+    needs: s4
+    if: needs.s4.result == 'success' && needs.s4.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s6:
+    needs: s5
+    if: needs.s5.result == 'success' && needs.s5.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s7:
+    needs: s6
+    if: needs.s6.result == 'success' && needs.s6.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s8:
+    needs: s7
+    if: needs.s7.result == 'success' && needs.s7.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s9:
+    needs: s8
+    if: needs.s8.result == 'success' && needs.s8.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s10:
+    needs: s9
+    if: needs.s9.result == 'success' && needs.s9.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s11:
+    needs: s10
+    if: needs.s10.result == 'success' && needs.s10.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
+  s12:
+    needs: s11
+    if: needs.s11.result == 'success' && needs.s11.outputs.done != 'true'
+    uses: ./.github/workflows/mac-stage.yml
