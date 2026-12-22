@@ -126,6 +126,34 @@ jobs:
           echo "init 退出码 ${code}，用时 $(( ($(date +%s)-t)/60 )) 分钟"
           exit $code
 
+      # Brave 的 EXTRA_DEPS 给 Linux、Windows、M 芯片 Mac 都备了 Rust 的 wasm 编译目标，唯独没有 Intel Mac，
+      # 编 brave_account 的 opaque_ke 时会报「wasm32-unknown-unknown target not found」。
+      # wasm 标准库和编译机型号无关，用 M 芯片那份；链接器 rust-lld 用 Chromium 自带的同版本 lld。
+      - name: 补 Rust 的 wasm 编译目标
+        run: |
+          set -euo pipefail
+          rust="$ROOT/src/third_party/rust-toolchain"
+          if [ -d "$rust/lib/rustlib/wasm32-unknown-unknown" ] && [ -x "$rust/bin/rust-lld" ]; then echo "已经有了"; exit 0; fi
+          # 地址、文件名、校验值都从 EXTRA_DEPS 里取，升级 Brave 版本时自动跟着变
+          python3 - > "$ST/wasm.txt" <<'PY'
+          import os
+          ns = {}
+          exec(open(os.environ['ROOT'] + '/src/brave/EXTRA_DEPS').read(), ns)
+          d = next(v for v in ns.values() if isinstance(v, dict) and 'src/third_party/rust-toolchain' in v)['src/third_party/rust-toolchain']
+          o = next(o for o in d['objects'] if o['object_name'].startswith('mac-arm64-'))
+          print(d['bucket'].rstrip('/') + '/' + o['object_name'], o['sha256sum'])
+          PY
+          read -r url sum < "$ST/wasm.txt"; echo "$url"
+          curl -fsSL --retry 5 --retry-all-errors -o "$ST/wasm.tar.xz" "$url"
+          echo "$sum  $ST/wasm.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$ST/wasm.tar.xz" -C "$rust" lib/rustlib/wasm32-unknown-unknown
+          cp "$ROOT/src/third_party/llvm-build/Release+Asserts/bin/lld" "$rust/bin/rust-lld"
+          rm "$ST/wasm.tar.xz"
+          # 编一个最小的 wasm 试试，不行就马上失败，不等编到那一步
+          mkdir -p "$ST/w"; echo '#[no_mangle] pub extern "C" fn f(n: usize) -> usize { vec![1u8; n].len() }' > "$ST/w/a.rs"
+          PATH="$rust/bin:$PATH" rustc --target wasm32-unknown-unknown --crate-type cdylib -o "$ST/w/a.wasm" "$ST/w/a.rs"
+          file "$ST/w/a.wasm"
+
       # 用 Static：开优化、静态链接，不要 Brave 官方正式版的密钥。
       # 到点只给 siso 发一次 SIGTERM（后台进程会忽略 SIGINT，siso 对两者处理相同），它会存好进度再退出；发第二次它会立刻退出、不存（见 siso 源码 signals/interrupt.go）。
       - name: 编译（到点发中断停下）
@@ -168,7 +196,9 @@ jobs:
           [ -n "$last" ] && echo $(( ${last#*/} - ${last%/*} )) > "$ROOT/remaining.txt" && echo "停在 ${last}，剩 $(cat "$ROOT/remaining.txt") 步"
           if [ $code -eq 0 ]; then echo "done=true" >> "$GITHUB_OUTPUT"; echo "编完了"; exit 0; fi
           if [ -n "$sent" ]; then echo "done=false" >> "$GITHUB_OUTPUT"; echo "到点停下，交给下一段"; exit 0; fi
-          echo "编译出错"; tail -200 "$log"; exit 1
+          # 出错前已经编了不少就也存档，修好后接着编，不丢这几小时
+          if [ -n "$last" ] && [ "${last%/*}" -ge 2000 ]; then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+          echo "编译出错"; grep -A40 -m1 "FAILED:" "$log" | cut -c1-600; tail -60 "$log"; exit 1
 
       - name: 上传编译日志
         if: always() && steps.build.outcome != 'skipped'
@@ -178,10 +208,10 @@ jobs:
           path: /Users/runner/st/build.log
           if-no-files-found: ignore
 
-      # 编完和到点停下都存档；编译出错不存
+      # 编完、到点停下都存档；编译出错时编过 2000 步以上才存（编译日志在这之前已经上传，不耽误看）
       - name: 存档
         id: pack
-        if: steps.build.outcome == 'success'
+        if: always() && (steps.build.outcome == 'success' || steps.build.outputs.save == 'true')
         run: |
           set -euo pipefail
           t=$(date +%s)
@@ -200,7 +230,7 @@ jobs:
           [ "$sz" -gt 5368709120 ] || { echo "存档太小，打包有问题"; exit 1; }
 
       - name: 上传存档
-        if: steps.pack.outcome == 'success'
+        if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: mac-state

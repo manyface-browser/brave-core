@@ -13,8 +13,6 @@ jobs:
     uses: ./.github/workflows/mac-stage.yml
     with:
       first: true
-      # 第 1 段短跑，先验证存档能接上，再编满
-      build_until: 90
   s2:
     needs: s1
     if: needs.s1.result == 'success' && needs.s1.outputs.done != 'true'
