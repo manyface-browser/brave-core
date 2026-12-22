@@ -39,16 +39,15 @@ jobs:
           mkdir -p "$ROOT" "$ST"
           sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize; xcodebuild -version; xcrun --show-sdk-version
           echo "腾空间前"; df -h /System/Volumes/Data
-          # 编译用不到的：别的 Xcode、模拟器、安卓
-          for x in /Applications/Xcode_*.app; do
-            [ -L "$x" ] && continue
-            [ "$x" = /Applications/Xcode_26.6.app ] || sudo rm -rf "$x"
-          done
           [ -d "$DEVELOPER_DIR" ] || { echo "Xcode 26.6 不在"; ls -la /Applications | grep -i xcode; exit 1; }
-          xcrun simctl shutdown all 2>/dev/null || true
-          # 模拟器镜像可能挂载着删不掉，不影响编译，删得掉多少算多少
-          sudo rm -rf /Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator ~/Library/Android 2>/dev/null || true
-          echo "腾空间后"; df -h /System/Volumes/Data
+          # 编译用不到的（别的 Xcode、模拟器、安卓）放后台删：要删 16 分钟，不等它；删不掉的不影响编译
+          nohup bash -c '
+            for x in /Applications/Xcode_*.app; do
+              [ -L "$x" ] || [ "$x" = /Applications/Xcode_26.6.app ] || sudo rm -rf "$x"
+            done
+            xcrun simctl shutdown all
+            sudo rm -rf /Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator ~/Library/Android
+          ' > "$ST/clean.log" 2>&1 &
           sudo mdutil -a -i off >/dev/null 2>&1 || true
           brew list gnu-tar >/dev/null 2>&1 || brew install gnu-tar
           brew list zstd >/dev/null 2>&1 || brew install zstd
@@ -60,7 +59,9 @@ jobs:
           node-version: 26
 
       - name: 装 pnpm
-        run: npm install -g pnpm@latest
+        # 固定用 11：子模块 web-discovery-project 锁定 pnpm 11.25.0，pnpm 12 切换到它时要下独立程序，
+        # 而那一版没有 Intel Mac 的，会报 NO_NATIVE_BINARY；pnpm 11 用 node 跑，能正常切换
+        run: npm install -g pnpm@11.29.1 && pnpm --version
 
       # 第一段可以接着以前某一次的存档编：把那次的编号写进 .github/mac-relay-resume
       - name: 看要不要接着以前的存档
