@@ -7,6 +7,10 @@ resources outside this repository, go to:
 
 ## Document Index
 
+### ManyFace
+
+- [用 GitHub 免费机器编译 Windows x64](manyface_windows_build.md)
+
 ### Checking Out and Patching
 
 - [Upgrading Chromium](chromium_version_upgrade.md) Upgrading `brave-core` to a
