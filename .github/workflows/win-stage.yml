@@ -326,8 +326,13 @@ jobs:
           ns = {}; exec(open(r'D:\b\src\chrome\tools\build\win\FILES.cfg', encoding='utf-8').read(), ns)
           # 清单里每项都标 official，其中 gen/ 下的是策略模板、开发者工具源文件等，不是运行要的
           pats = [f['filename'] for f in ns['FILES'] if 'official' in f.get('buildtype', []) and not f['filename'].startswith('gen/')]
-          pats += ['*.exe', '*.dll', '*.pak', '*.bin', '*.dat', '*.json', '*.manifest', 'locales/*.pak']
-          test = re.compile(r'(test|_unittests|browser_tests)', re.I)
+          # 清单里的 exe 多是远程协助、安装器、测试程序，不要；只留浏览器运行用的 exe
+          pats = [x for x in pats if not x.endswith('.exe')]
+          pats += ['brave.exe', 'chrome.exe', 'chrome_proxy.exe', 'chrome_pwa_launcher.exe', 'notification_helper.exe',
+                   'elevation_service.exe', 'elevated_tracing_service.exe', 'brave_vpn_*.exe',
+                   '*.dll', '*.pak', '*.bin', '*.dat', '*.manifest', 'locales/*.pak']
+          # 编译工具、调试器带的 dll 不要
+          test = re.compile(r'(test|_unittests|browser_tests|^VkICD_mock|^VkLayer_|^msdia|^dbgcore|^dbghelp|^symsrv|^remoting_|^gaia|^gcapi)', re.I)
           n = 0
           for pat in pats:
             for src in glob.glob(os.path.join(out, pat)):
@@ -360,13 +365,29 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      # 试启动：用挑出来的文件（不是输出目录）无界面打开一个页面，读回页面内容，证明打的包能运行
+      # 试启动：用挑出来的文件（不是输出目录）无界面启动，开远程调试端口，读回浏览器版本和打开的页面，证明打的包能运行。
+      # 不用 --dump-dom：上次 Brave 用它打开页面后 3 分钟都没退出。
       - name: 试启动
         if: steps.dist.outcome == 'success'
         run: |
           $exe = 'C:\st\dist\ManyFace\brave.exe'
-          $p = Start-Process $exe -ArgumentList '--headless=new','--disable-gpu','--user-data-dir=C:\st\ud','--dump-dom','data:text/html,<p>manyface-ok</p>' -RedirectStandardOutput C:\st\dom.txt -RedirectStandardError C:\st\dom.err -PassThru
-          if (-not $p.WaitForExit(180000)) { "3 分钟没退出"; taskkill /F /T /PID $p.Id; exit 1 }
-          "退出码 $($p.ExitCode)"; "---- 输出"; Get-Content C:\st\dom.txt; "---- 错误输出（前 20 行）"; Get-Content C:\st\dom.err -TotalCount 20
-          if (-not (Select-String -Path C:\st\dom.txt -SimpleMatch 'manyface-ok' -Quiet)) { "页面内容没读回来，启动有问题"; exit 1 }
-          "启动正常，页面内容读回来了"
+          $p = Start-Process $exe -ArgumentList '--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--user-data-dir=C:\st\ud','--remote-debugging-port=9222','data:text/html,<title>manyface-ok</title>' -RedirectStandardOutput C:\st\run.out -RedirectStandardError C:\st\run.err -PassThru
+          $ok = $false; $ver = $null
+          for ($i = 0; $i -lt 45; $i++) {
+            Start-Sleep 2
+            if ($p.HasExited) { "浏览器提前退出，退出码 $($p.ExitCode)"; break }
+            try { $ver = Invoke-RestMethod http://127.0.0.1:9222/json/version -TimeoutSec 5; break } catch {}
+          }
+          if ($ver) {
+            "浏览器版本: $($ver.Browser)"; "User-Agent: $($ver.'User-Agent')"
+            for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+              $tabs = Invoke-RestMethod http://127.0.0.1:9222/json/list -TimeoutSec 5
+              $tabs | ForEach-Object { "页面: $($_.type) [$($_.title)] $($_.url)" }
+              $ok = [bool]($tabs | Where-Object { $_.title -eq 'manyface-ok' })
+              if (-not $ok) { Start-Sleep 2 }
+            }
+          }
+          if (-not $p.HasExited) { taskkill /F /T /PID $p.Id 2>$null | Out-Null }
+          "---- 错误输出（最后 30 行）"; Get-Content C:\st\run.err -Tail 30 -ErrorAction SilentlyContinue
+          if (-not $ok) { "没读到打开的页面，启动有问题"; exit 1 }
+          "启动正常：浏览器起来了，页面打开了"
