@@ -46,7 +46,8 @@ jobs:
           done
           [ -d "$DEVELOPER_DIR" ] || { echo "Xcode 26.6 不在"; ls -la /Applications | grep -i xcode; exit 1; }
           xcrun simctl shutdown all 2>/dev/null || true
-          sudo rm -rf /Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator ~/Library/Android
+          # 模拟器镜像可能挂载着删不掉，不影响编译，删得掉多少算多少
+          sudo rm -rf /Library/Developer/CoreSimulator ~/Library/Developer/CoreSimulator ~/Library/Android 2>/dev/null || true
           echo "腾空间后"; df -h /System/Volumes/Data
           sudo mdutil -a -i off >/dev/null 2>&1 || true
           brew list gnu-tar >/dev/null 2>&1 || brew install gnu-tar
