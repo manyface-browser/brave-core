@@ -158,6 +158,10 @@ jobs:
       # 到点只给 siso 发一次 SIGTERM（后台进程会忽略 SIGINT，siso 对两者处理相同），它会存好进度再退出；发第二次它会立刻退出、不存（见 siso 源码 signals/interrupt.go）。
       - name: 编译（到点发中断停下）
         id: build
+        env:
+          # Node 按机器内存定自己的上限，这台 14 GB 的只给约 2 GB，打包钱包页面时会内存超限；
+          # 设成 4 GB，和 16 GB 的 Windows 机器上默认的一样
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           # GitHub 默认带 -e，进度循环里 grep 没匹配到就会整步退出，这里关掉，退出码自己判
           set +e; set -uo pipefail
